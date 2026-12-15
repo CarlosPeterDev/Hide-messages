@@ -307,6 +307,7 @@
 
       <div class="btn-row" id="encodeCopyRow" style="display:none;margin-top:14px;">
         <button class="btn btn-green btn-sm" onclick="copyEncoded()">⬡ Copy</button>
+        <button class="btn btn-primary btn-sm" onclick="downloadEncoded()">⬇ Download .txt</button>
         <button class="btn btn-primary btn-sm" onclick="toggleCharMap()" id="charMapBtn">⬡ Char Map</button>
       </div>
       <div class="char-map" id="charMap" style="display:none;"></div>
@@ -733,6 +734,24 @@ function copyEncoded() {
   } else {
     fallbackCopy(lastEncoded);
   }
+}
+
+function downloadEncoded() {
+  if (!lastEncoded) {
+    showToast('⚠ Nothing to download', 'pink');
+    return;
+  }
+
+  const blob = new Blob([lastEncoded], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'hidden-message-' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('✓ Download started');
 }
 
 function fallbackCopy(text) {
