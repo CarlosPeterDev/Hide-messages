@@ -62,16 +62,99 @@ def patch_gradle() -> None:
     print(f"{path.name}: release signing configured")
 
 
+INTENT_FILTERS = '''
+            <!-- Share sheet: "ShadowText" receives text to decode -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+            <!-- Text selection menu: "Decode with ShadowText" -->
+            <intent-filter android:label="Decode with ShadowText">
+                <action android:name="android.intent.action.PROCESS_TEXT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+'''
+
+MAIN_ACTIVITY = '''package __PKG__
+
+import android.content.Intent
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+/** Hands text shared from other apps (Share sheet / text selection) to Flutter. */
+class MainActivity : FlutterActivity() {
+    private var channel: MethodChannel? = null
+    private var initialConsumed = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "shadowtext/intent")
+        ch.setMethodCallHandler { call, result ->
+            if (call.method == "getInitialText") {
+                val text = if (initialConsumed) null else extractText(intent)
+                initialConsumed = true
+                result.success(text)
+            } else {
+                result.notImplemented()
+            }
+        }
+        channel = ch
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractText(intent)?.let { channel?.invokeMethod("onText", it) }
+    }
+
+    private fun extractText(i: Intent?): String? {
+        if (i == null) return null
+        return when (i.action) {
+            Intent.ACTION_SEND -> i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            Intent.ACTION_PROCESS_TEXT -> i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            else -> null
+        }
+    }
+}
+'''
+
+
 def patch_manifest() -> None:
     manifest = APP / "src" / "main" / "AndroidManifest.xml"
     text = manifest.read_text()
     text, n = re.subn(r'android:label="[^"]*"', f'android:label="{LABEL}"', text, count=1)
     if n != 1:
         sys.exit("AndroidManifest.xml: android:label not found")
+    if "android.intent.action.SEND" not in text:
+        text, n = re.subn(r"</activity>", INTENT_FILTERS + "        </activity>", text, count=1)
+        if n != 1:
+            sys.exit("AndroidManifest.xml: </activity> not found")
+    if "android:allowBackup" not in text:
+        # The history file is bound to a Keystore key that does not survive a restore.
+        text = text.replace("<application", '<application android:allowBackup="false"', 1)
     manifest.write_text(text)
-    print(f"AndroidManifest.xml: label = {LABEL}")
+    print(f"AndroidManifest.xml: label = {LABEL}, share + process-text intents")
+
+
+def write_main_activity() -> None:
+    found = list((APP / "src" / "main").glob("**/MainActivity.*"))
+    if not found:
+        sys.exit("MainActivity not found")
+    path = found[0]
+    first = path.read_text().splitlines()[0]
+    m = re.match(r"package\s+([\w.]+)", first)
+    if not m:
+        sys.exit("could not read the MainActivity package")
+    if path.suffix != ".kt":
+        sys.exit("MainActivity is not Kotlin")
+    path.write_text(MAIN_ACTIVITY.replace("__PKG__", m.group(1)))
+    print(f"{path.name}: share-intent bridge written (package {m.group(1)})")
 
 
 if __name__ == "__main__":
     patch_gradle()
     patch_manifest()
+    write_main_activity()

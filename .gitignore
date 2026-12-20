@@ -16,3 +16,6 @@ pubspec.lock
 android/
 local.properties
 key.properties
+
+__pycache__/
+*.pyc

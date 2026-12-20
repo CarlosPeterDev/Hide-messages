@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n.dart';
 import 'theme.dart';
 
 // -----------------------------------------------------------------------------
@@ -149,6 +150,9 @@ class NeonTextField extends StatelessWidget {
     this.obscure = false,
     this.onChanged,
     this.focusNode,
+    this.private = false,
+    this.suffix,
+    this.singleLine = false,
   });
 
   final TextEditingController controller;
@@ -158,6 +162,12 @@ class NeonTextField extends StatelessWidget {
   final bool obscure;
   final ValueChanged<String>? onChanged;
   final FocusNode? focusNode;
+
+  /// Turns off keyboard suggestions, autocorrect and personalised learning so
+  /// the keyboard never learns or stores what is typed.
+  final bool private;
+  final Widget? suffix;
+  final bool singleLine;
 
   @override
   Widget build(BuildContext context) {
@@ -171,9 +181,12 @@ class NeonTextField extends StatelessWidget {
       focusNode: focusNode,
       onChanged: onChanged,
       obscureText: obscure,
-      minLines: obscure ? 1 : minLines,
-      maxLines: obscure ? 1 : maxLines,
-      keyboardType: obscure ? TextInputType.visiblePassword : TextInputType.multiline,
+      minLines: (obscure || singleLine) ? 1 : minLines,
+      maxLines: (obscure || singleLine) ? 1 : maxLines,
+      keyboardType: (obscure || singleLine) ? TextInputType.visiblePassword : TextInputType.multiline,
+      enableSuggestions: !(private || obscure),
+      autocorrect: !(private || obscure),
+      enableIMEPersonalizedLearning: !(private || obscure),
       style: Neon.mono(size: 14),
       cursorColor: Neon.cyan,
       decoration: InputDecoration(
@@ -182,7 +195,8 @@ class NeonTextField extends StatelessWidget {
         hintMaxLines: 3,
         filled: true,
         fillColor: Neon.cyan.withValues(alpha: 0.03),
-        contentPadding: EdgeInsets.all(obscure ? 14 : 16),
+        suffixIcon: suffix,
+        contentPadding: EdgeInsets.all((obscure || singleLine) ? 14 : 16),
         enabledBorder: border(Neon.borderDim),
         focusedBorder: border(Neon.cyan.withValues(alpha: 0.5), 1.4),
         border: border(Neon.borderDim),
@@ -440,6 +454,119 @@ class Chip0 extends StatelessWidget {
         border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: child,
+    );
+  }
+}
+
+
+// -----------------------------------------------------------------------------
+// Password field: show/hide, optional generator and a strength meter
+// -----------------------------------------------------------------------------
+
+/// Rough 0..4 strength score (length and character variety).
+int passwordStrength(String pw) {
+  if (pw.isEmpty) return 0;
+  var score = 0;
+  if (pw.length >= 8) score++;
+  if (pw.length >= 12) score++;
+  final classes = [
+    RegExp(r'[a-z]'),
+    RegExp(r'[A-Z]'),
+    RegExp(r'[0-9]'),
+    RegExp(r'[^A-Za-z0-9]'),
+  ].where((r) => r.hasMatch(pw)).length;
+  if (classes >= 3) score++;
+  if (pw.length >= 16 && classes >= 3) score++;
+  return score.clamp(1, 4);
+}
+
+class PasswordField extends StatefulWidget {
+  const PasswordField({
+    super.key,
+    required this.controller,
+    required this.hint,
+    this.onChanged,
+    this.showMeter = false,
+    this.onGenerate,
+  });
+
+  final TextEditingController controller;
+  final String hint;
+  final ValueChanged<String>? onChanged;
+  final bool showMeter;
+
+  /// When set, a "Generate" button is shown; it should fill the controller.
+  final VoidCallback? onGenerate;
+
+  @override
+  State<PasswordField> createState() => _PasswordFieldState();
+}
+
+class _PasswordFieldState extends State<PasswordField> {
+  bool _visible = false;
+
+  /// Lets a parent reveal the field after generating a password.
+  void reveal() => setState(() => _visible = true);
+
+  @override
+  Widget build(BuildContext context) {
+    final pw = widget.controller.text;
+    final strength = passwordStrength(pw);
+    final labels = [tr('pw_weak'), tr('pw_weak'), tr('pw_fair'), tr('pw_good'), tr('pw_strong')];
+    final colors = [Neon.pink, Neon.pink, Neon.yellow, Neon.cyan, Neon.green];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        NeonTextField(
+          controller: widget.controller,
+          hint: widget.hint,
+          obscure: !_visible,
+          private: true,
+          singleLine: true,
+          onChanged: (v) {
+            widget.onChanged?.call(v);
+            setState(() {});
+          },
+          suffix: IconButton(
+            icon: Icon(_visible ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 20, color: Neon.textDim),
+            onPressed: () => setState(() => _visible = !_visible),
+          ),
+        ),
+        if (widget.showMeter || widget.onGenerate != null) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (widget.showMeter && pw.isNotEmpty) ...[
+                for (var i = 1; i <= 4; i++)
+                  Expanded(
+                    child: Container(
+                      height: 4,
+                      margin: const EdgeInsetsDirectional.only(end: 4),
+                      decoration: BoxDecoration(
+                        color: i <= strength ? colors[strength] : Neon.cyan.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                const SizedBox(width: 6),
+                Text(labels[strength], style: Neon.mono(size: 11, color: colors[strength])),
+              ] else
+                const Spacer(),
+              if (widget.onGenerate != null) ...[
+                const SizedBox(width: 10),
+                GestureDetector(
+                  onTap: () {
+                    widget.onGenerate!();
+                    reveal();
+                  },
+                  child: Text('⚄ ${tr('generate')}', style: Neon.mono(size: 12, color: Neon.green)),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ],
     );
   }
 }

@@ -80,3 +80,28 @@ Future<String> aesDecrypt(Uint8List bytes, String password) {
   final copy = Uint8List.fromList(bytes);
   return Isolate.run(() => _decryptSync(copy, password));
 }
+
+/// Random 32-byte key, e.g. for the on-device history file.
+Uint8List randomKey() => _randomBytes(32);
+
+/// Seals [plain] with a raw 256-bit [key]. Output: `iv(12) | ciphertext | tag(16)`.
+Uint8List gcmSeal(Uint8List key, Uint8List plain) {
+  final iv = _randomBytes(_ivLength);
+  final cipher = GCMBlockCipher(AESEngine())
+    ..init(true, AEADParameters(KeyParameter(key), _tagBits, iv, Uint8List(0)));
+  final ct = cipher.process(plain);
+  return Uint8List.fromList([...iv, ...ct]);
+}
+
+/// Opens data produced by [gcmSeal]. Throws [AesDecryptionException] on failure.
+Uint8List gcmOpen(Uint8List key, Uint8List data) {
+  if (data.length < _ivLength + _tagBits ~/ 8) throw const AesDecryptionException();
+  final iv = Uint8List.fromList(data.sublist(0, _ivLength));
+  final cipher = GCMBlockCipher(AESEngine())
+    ..init(false, AEADParameters(KeyParameter(key), _tagBits, iv, Uint8List(0)));
+  try {
+    return cipher.process(Uint8List.fromList(data.sublist(_ivLength)));
+  } on InvalidCipherTextException {
+    throw const AesDecryptionException();
+  }
+}

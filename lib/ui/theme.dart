@@ -82,3 +82,13 @@ ThemeData buildTheme() {
     ),
   );
 }
+
+/// Turns the dark neon UI into a light one: invert + rotate hue by 180 degrees
+/// keeps the colours' hues but flips their lightness. Applying it twice gives
+/// back the original, which is used to keep QR codes scannable.
+const ColorFilter lightFilter = ColorFilter.matrix(<double>[
+  0.574, -1.430, -0.144, 0, 255, //
+  -0.426, -0.430, -0.144, 0, 255, //
+  -0.426, -1.430, 0.856, 0, 255, //
+  0, 0, 0, 1, 0,
+]);

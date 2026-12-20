@@ -6,16 +6,22 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../audio.dart';
+import '../cover_text.dart';
+import '../incoming.dart';
+import '../l10n.dart';
+import '../store.dart';
 import '../stego/shadow_text.dart';
 import 'background.dart';
 import 'gauge.dart';
+import 'pages.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-enum _Tab { encode, decode }
+enum _Tab { encode, decode, test }
 
 /// What the "Extracted secret message" box is currently showing.
 class _HiddenView {
@@ -38,6 +44,11 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   static const _matrixChars = 'アイウエオカキクケコサシスセソタチツテトナニヌネノ01█▓▒░■□';
+  static const _pwChars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%*-_';
+  static const _testVisible = 'ShadowText test message';
+  static const _testSecret = 'OK';
+
+  final _store = AppStore.i;
 
   _Tab _tab = _Tab.encode;
 
@@ -47,6 +58,7 @@ class _HomePageState extends State<HomePage> {
   final _encPassCtl = TextEditingController();
   bool _scatter = false;
   bool _compress = false;
+  HideMethod _method = HideMethod.zeroWidth;
   bool _encoding = false;
   String _lastEncoded = '';
   int _statVisible = 0;
@@ -54,7 +66,6 @@ class _HomePageState extends State<HomePage> {
   int _statBytes = 0;
   double _gaugeRatio = 0;
   bool _showCharMap = false;
-  // Snapshots used by the char map so it matches the text that was encoded.
   String _mapVisible = '';
 
   // Decode ---------------------------------------------------------------------
@@ -64,24 +75,32 @@ class _HomePageState extends State<HomePage> {
   bool _decoding = false;
   bool _xray = false;
   String? _decodeVisible;
-  _HiddenView _hiddenView = const _HiddenView.placeholder('Hidden message revealed here...');
+  _HiddenView _hiddenView = _HiddenView.placeholder(tr('ph_hidden'));
   bool _decodeStatsVisible = false;
   int _statInvisible = 0;
   String _statStatus = '–';
   Color _statStatusColor = Neon.green;
   int _revealToken = 0;
 
+  // Test -----------------------------------------------------------------------
+  HideMethod _testMethod = HideMethod.zeroWidth;
+  String? _testResult;
+  Color _testColor = Neon.green;
+
   // Misc -----------------------------------------------------------------------
   String _toastMsg = '';
   bool _toastVisible = false;
   bool _toastPink = false;
   Timer? _toastTimer;
-  bool _sound = true;
 
   @override
   void initState() {
     super.initState();
     Sfx.instance.init();
+    IncomingText.listen(_onIncoming);
+    IncomingText.initial().then((t) {
+      if (t != null && t.isNotEmpty) _onIncoming(t);
+    });
   }
 
   @override
@@ -109,13 +128,6 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  void _toggleSound() {
-    setState(() {
-      _sound = !_sound;
-      Sfx.instance.enabled = _sound;
-    });
-  }
-
   void _switchTab(_Tab tab) {
     if (tab == _tab) return;
     FocusScope.of(context).unfocus();
@@ -124,23 +136,53 @@ class _HomePageState extends State<HomePage> {
 
   int _codePoints(String s) => s.runes.length;
 
+  /// Text received from another app (Share sheet or "Decode with ShadowText").
+  void _onIncoming(String text) {
+    if (!mounted) return;
+    _loadIntoDecode(text);
+    _toast(tr('t_received'));
+  }
+
+  void _loadIntoDecode(String text) {
+    setState(() => _tab = _Tab.decode);
+    _encodedCtl.text = text;
+    _prevEncodedLength = text.length;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _decode();
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Encode
   // ---------------------------------------------------------------------------
 
+  void _suggestCover() {
+    final n = utf8.encode(_hiddenCtl.text).length;
+    _visibleCtl.text = suggestCover(secretBytes: n == 0 ? 40 : n, arabic: _store.lang == 'ar');
+    setState(() {});
+  }
+
+  void _generatePassword() {
+    final rnd = math.Random.secure();
+    _encPassCtl.text = List.generate(16, (_) => _pwChars[rnd.nextInt(_pwChars.length)]).join();
+    _toast(tr('t_pw_generated'));
+  }
+
   Future<void> _encode() async {
-    final visible = _visibleCtl.text;
     final hidden = _hiddenCtl.text;
     final password = _encPassCtl.text;
 
-    if (visible.trim().isEmpty && hidden.trim().isEmpty) {
-      _toast('⚠ Enter some text first', pink: true);
-      return;
-    }
     if (hidden.trim().isEmpty) {
-      _toast('⚠ Enter a secret message', pink: true);
+      _toast(tr('t_enter_secret'), pink: true);
       return;
     }
+
+    var usedSuggestion = false;
+    if (_visibleCtl.text.trim().isEmpty) {
+      _visibleCtl.text = suggestCover(secretBytes: utf8.encode(hidden).length, arabic: _store.lang == 'ar');
+      usedSuggestion = true;
+    }
+    final visible = _visibleCtl.text;
 
     FocusScope.of(context).unfocus();
     setState(() => _encoding = true);
@@ -151,11 +193,12 @@ class _HomePageState extends State<HomePage> {
         password: password,
         compress: _compress,
         scatter: _scatter,
+        method: _method,
       );
       if (!mounted) return;
 
       final hiddenBytes = utf8.encode(hidden).length;
-      final visibleBytes = utf8.encode(visible.isEmpty ? ' ' : visible).length;
+      final visibleBytes = utf8.encode(visible).length;
       setState(() {
         _lastEncoded = encoded;
         _mapVisible = visible;
@@ -165,9 +208,25 @@ class _HomePageState extends State<HomePage> {
         _gaugeRatio = hiddenBytes / math.max(1, visibleBytes);
         _showCharMap = false;
       });
+      _store.addHistory(HistoryEntry(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        time: DateTime.now(),
+        wasEncode: true,
+        visible: visible,
+        encodedText: encoded,
+        secret: password.isEmpty ? hidden : null,
+        aes: password.isNotEmpty,
+        compress: _compress,
+        scatter: _scatter,
+        method: _method,
+      ));
       Sfx.instance.encode();
       HapticFeedback.mediumImpact();
-      _toast(password.isNotEmpty ? '✓ Encoded + AES-256 Encrypted' : '✓ Message encoded successfully');
+      _toast(usedSuggestion
+          ? tr('t_cover_used')
+          : password.isNotEmpty
+              ? tr('t_encoded_aes')
+              : tr('t_encoded'));
     } catch (e) {
       if (mounted) _toast('⚠ ${e.toString()}', pink: true);
     } finally {
@@ -188,28 +247,28 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _copyEncoded() async {
     if (_lastEncoded.isEmpty) {
-      _toast('⚠ Nothing to copy', pink: true);
+      _toast(tr('t_nothing_copy'), pink: true);
       return;
     }
     await Clipboard.setData(ClipboardData(text: _lastEncoded));
-    if (mounted) _toast('✓ Copied to clipboard');
+    if (mounted) _toast(tr('t_copied'));
   }
 
   Future<void> _shareEncoded() async {
     if (_lastEncoded.isEmpty) {
-      _toast('⚠ Nothing to share', pink: true);
+      _toast(tr('t_nothing_share'), pink: true);
       return;
     }
     try {
       await Share.share(_lastEncoded);
     } catch (e) {
-      if (mounted) _toast('⚠ Share failed', pink: true);
+      if (mounted) _toast(tr('t_share_fail'), pink: true);
     }
   }
 
   Future<void> _saveEncoded() async {
     if (_lastEncoded.isEmpty) {
-      _toast('⚠ Nothing to save', pink: true);
+      _toast(tr('t_nothing_save'), pink: true);
       return;
     }
     final stamp = DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
@@ -217,17 +276,90 @@ class _HomePageState extends State<HomePage> {
     final bytes = Uint8List.fromList(utf8.encode(_lastEncoded));
     try {
       final path = await FilePicker.platform.saveFile(
-        dialogTitle: 'Save encoded message',
+        dialogTitle: tr('btn_save'),
         fileName: fileName,
         bytes: bytes,
         type: FileType.custom,
         allowedExtensions: const ['txt'],
       );
       if (!mounted) return;
-      if (path != null) _toast('✓ File saved');
+      if (path != null) _toast(tr('t_saved'));
     } catch (e) {
-      if (mounted) _toast('⚠ Could not save file', pink: true);
+      if (mounted) _toast(tr('t_save_fail'), pink: true);
     }
+  }
+
+  Future<void> _showQr() async {
+    if (_lastEncoded.isEmpty) return;
+    final valid = QrValidator.validate(
+      data: _lastEncoded,
+      version: QrVersions.auto,
+      errorCorrectionLevel: QrErrorCorrectLevel.L,
+    );
+    if (!valid.isValid) {
+      _toast(tr('qr_too_big'), pink: true);
+      return;
+    }
+    Widget qr = Container(
+      color: Colors.white,
+      padding: const EdgeInsets.all(12),
+      child: QrImageView(
+        data: _lastEncoded,
+        version: QrVersions.auto,
+        size: 260,
+        backgroundColor: Colors.white,
+        errorCorrectionLevel: QrErrorCorrectLevel.L,
+      ),
+    );
+    // Undo the light-theme colour filter so the code keeps black on white.
+    if (_store.light) qr = ColorFiltered(colorFilter: lightFilter, child: qr);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Neon.bgCard,
+        title: Text(tr('qr_title').toUpperCase(), style: Neon.display(size: 13, letterSpacing: 3)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              qr,
+              const SizedBox(height: 14),
+              Text(tr('qr_hint'), style: Neon.mono(size: 11, color: Neon.textDim)),
+            ],
+          ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('close'), style: Neon.mono(color: Neon.cyan)))],
+      ),
+    );
+  }
+
+  Future<void> _savePreset() async {
+    final ctl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Neon.bgCard,
+        title: Text(tr('save_preset').toUpperCase(), style: Neon.display(size: 12, letterSpacing: 3)),
+        content: NeonTextField(controller: ctl, hint: tr('preset_name'), singleLine: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('cancel'), style: Neon.mono(color: Neon.textDim))),
+          TextButton(onPressed: () => Navigator.pop(ctx, ctl.text.trim()), child: Text(tr('save'), style: Neon.mono(color: Neon.cyan))),
+        ],
+      ),
+    );
+    ctl.dispose();
+    if (name == null || name.isEmpty) return;
+    _store.addPreset(Preset(name: name, scatter: _scatter, compress: _compress, method: _method));
+    if (mounted) _toast(tr('t_preset_saved'));
+  }
+
+  void _applyPreset(Preset p) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _scatter = p.scatter;
+      _compress = p.compress;
+      _method = p.method;
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -240,7 +372,7 @@ class _HomePageState extends State<HomePage> {
     // right away, like the web version did.
     final jumped = value.length - _prevEncodedLength > 1;
     _prevEncodedLength = value.length;
-    if (_xray) _refreshXray();
+    if (_xray) setState(() {});
     if (jumped) {
       Future.delayed(const Duration(milliseconds: 80), () {
         if (mounted && _encodedCtl.text == value) _decode();
@@ -248,21 +380,14 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _refreshXray() => setState(() {});
-
   Future<void> _pasteFromClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text;
     if (text == null || text.isEmpty) {
-      if (mounted) _toast('⚠ Clipboard is empty', pink: true);
+      if (mounted) _toast(tr('t_clip_empty'), pink: true);
       return;
     }
-    _encodedCtl.text = text;
-    _prevEncodedLength = text.length;
-    if (mounted) {
-      setState(() {});
-      _decode();
-    }
+    if (mounted) _loadIntoDecode(text);
   }
 
   Future<void> _importFile() async {
@@ -277,14 +402,9 @@ class _HomePageState extends State<HomePage> {
       // A leading U+FEFF is our start marker when the cover text is empty, but
       // the UTF-8 decoder would swallow it as a BOM, so shield it with a space.
       final text = utf8.decode([0x20, ...bytes], allowMalformed: true).substring(1);
-      _encodedCtl.text = text;
-      _prevEncodedLength = text.length;
-      if (mounted) {
-        setState(() {});
-        _decode();
-      }
+      if (mounted) _loadIntoDecode(text);
     } catch (e) {
-      if (mounted) _toast('⚠ Could not read file', pink: true);
+      if (mounted) _toast(tr('t_read_fail'), pink: true);
     }
   }
 
@@ -292,7 +412,7 @@ class _HomePageState extends State<HomePage> {
     final input = _encodedCtl.text;
     final password = _decPassCtl.text;
     if (input.isEmpty) {
-      _toast('⚠ Paste some text to decode', pink: true);
+      _toast(tr('t_paste_some'), pink: true);
       return;
     }
     if (_decoding) return;
@@ -314,55 +434,72 @@ class _HomePageState extends State<HomePage> {
         _decodeStatsVisible = true;
       });
 
-      if (result.error == DecodeError.passwordRequired) {
+      void show(String msgKey, String statusKey, Color color) {
         setState(() {
-          _hiddenView = const _HiddenView('🔒 This message is AES encrypted — enter the password above and decode again',
-              color: Neon.yellow);
-          _statStatus = 'LOCKED';
-          _statStatusColor = Neon.yellow;
+          _hiddenView = _HiddenView(tr(msgKey), color: color);
+          _statStatus = tr(statusKey);
+          _statStatusColor = color;
         });
-      } else if (result.error == DecodeError.wrongPassword) {
-        setState(() {
-          _hiddenView = const _HiddenView('⚠ Wrong password — decryption failed', color: Neon.pink);
-          _statStatus = 'WRONG KEY';
-          _statStatusColor = Neon.pink;
-        });
-        HapticFeedback.heavyImpact();
-      } else if (result.error != null) {
-        setState(() {
-          _hiddenView = const _HiddenView('⚠ Could not decode this message', color: Neon.pink);
-          _statStatus = 'ERROR';
-          _statStatusColor = Neon.pink;
-        });
-      } else if (result.hidden != null && result.hidden!.isNotEmpty) {
-        await _matrixReveal(result.hidden!, token);
+      }
+
+      switch (result.error) {
+        case DecodeError.passwordRequired:
+          show('msg_locked', 'st_locked', Neon.yellow);
+          return;
+        case DecodeError.wrongPassword:
+          show('msg_wrong', 'st_wrong', Neon.pink);
+          HapticFeedback.heavyImpact();
+          return;
+        case DecodeError.damaged:
+          show('msg_damaged', 'st_damaged', Neon.yellow);
+          HapticFeedback.heavyImpact();
+          return;
+        case DecodeError.decodeFailed:
+          show('msg_error', 'st_error', Neon.pink);
+          return;
+        case null:
+          break;
+      }
+
+      final hidden = result.hidden;
+      if (hidden != null && hidden.isNotEmpty) {
+        if (_store.matrix) {
+          await _matrixReveal(hidden, token);
+        } else {
+          setState(() => _hiddenView = _HiddenView(hidden, color: Neon.green, revealed: true));
+        }
         if (!mounted || token != _revealToken) return;
-        var status = 'FOUND';
+        var status = tr('st_found');
         if (result.isEncrypted) status += ' · 🔓 AES';
         if (result.isCompressed) status += ' · 📦 LZ';
         setState(() {
           _statStatus = status;
           _statStatusColor = Neon.green;
         });
+        _store.addHistory(HistoryEntry(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          time: DateTime.now(),
+          wasEncode: false,
+          visible: result.visible,
+          encodedText: input,
+          secret: result.isEncrypted ? null : hidden,
+          aes: result.isEncrypted,
+          compress: result.isCompressed,
+        ));
         Sfx.instance.decodeSuccess();
         HapticFeedback.lightImpact();
-        _toast('✓ Hidden message revealed!');
+        _toast(tr('t_revealed'));
       } else if (result.count > 0) {
-        setState(() {
-          _hiddenView = const _HiddenView('⚠ Invisible characters found but they could not be decoded (different encoder?)',
-              color: Neon.pink);
-          _statStatus = 'PARTIAL';
-          _statStatusColor = Neon.pink;
-        });
+        show('msg_partial', 'st_partial', Neon.pink);
       } else {
         setState(() {
-          _hiddenView = const _HiddenView.placeholder('No hidden message found');
-          _statStatus = 'CLEAN';
+          _hiddenView = _HiddenView.placeholder(tr('no_hidden'));
+          _statStatus = tr('st_clean');
           _statStatusColor = Neon.cyan;
         });
       }
     } catch (e) {
-      if (mounted) _toast('⚠ Decode error: $e', pink: true);
+      if (mounted) _toast('⚠ $e', pink: true);
     } finally {
       if (mounted) setState(() => _decoding = false);
     }
@@ -404,7 +541,7 @@ class _HomePageState extends State<HomePage> {
     _prevEncodedLength = 0;
     setState(() {
       _decodeVisible = null;
-      _hiddenView = const _HiddenView.placeholder('Hidden message revealed here...');
+      _hiddenView = _HiddenView.placeholder(tr('ph_hidden'));
       _decodeStatsVisible = false;
       _xray = false;
     });
@@ -413,7 +550,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _copyRevealed() async {
     if (!_hiddenView.revealed) return;
     await Clipboard.setData(ClipboardData(text: _hiddenView.text));
-    if (mounted) _toast('✓ Secret copied');
+    if (mounted) _toast(tr('t_secret_copied'));
   }
 
   void _toggleXray() {
@@ -422,11 +559,75 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (_encodedCtl.text.isEmpty) {
-      _toast('⚠ No text to X-Ray', pink: true);
+      _toast(tr('t_no_xray'), pink: true);
       return;
     }
     FocusScope.of(context).unfocus();
     setState(() => _xray = true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Test
+  // ---------------------------------------------------------------------------
+
+  int _invisibleCount(String s) =>
+      s.runes.where((r) => isZeroWidthRune(r) || variationByte(r) != null).length;
+
+  Future<String> _testMessage() =>
+      encodeMessage(visible: _testVisible, hidden: _testSecret, method: _testMethod);
+
+  Future<void> _createTest() async {
+    final msg = await _testMessage();
+    await Clipboard.setData(ClipboardData(text: msg));
+    if (!mounted) return;
+    setState(() => _testResult = null);
+    _toast(tr('test_created'));
+  }
+
+  Future<void> _checkTest() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    final expected = _invisibleCount(await _testMessage());
+    final result = await decodeMessage(text);
+    if (!mounted) return;
+
+    String msg;
+    Color color;
+    if (!text.contains('ShadowText test')) {
+      msg = tr('test_not');
+      color = Neon.pink;
+    } else if (result.hidden == _testSecret) {
+      msg = tr('test_ok');
+      color = Neon.green;
+    } else {
+      final survived = _invisibleCount(text);
+      if (survived == 0) {
+        msg = tr('test_stripped');
+        color = Neon.pink;
+      } else {
+        msg = tr('test_damaged', {'n': '$survived', 'm': '$expected'});
+        color = Neon.yellow;
+      }
+    }
+    setState(() {
+      _testResult = msg;
+      _testColor = color;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Navigation to other pages
+  // ---------------------------------------------------------------------------
+
+  Future<void> _openHistory() async {
+    final entry = await Navigator.of(context).push<HistoryEntry>(
+      MaterialPageRoute(builder: (_) => const HistoryPage()),
+    );
+    if (entry != null && mounted) _loadIntoDecode(entry.encodedText);
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
   }
 
   // ---------------------------------------------------------------------------
@@ -435,39 +636,66 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Neon.bgDark,
-      body: Stack(
-        children: [
-          const Positioned.fill(child: CyberBackground()),
-          SafeArea(
-            child: SingleChildScrollView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 60),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 900),
-                  child: Column(
-                    children: [
-                      _buildHeader(),
-                      const SizedBox(height: 34),
-                      _buildTabs(),
-                      const SizedBox(height: 24),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 300),
-                        transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: child),
-                        child: _tab == _Tab.encode
-                            ? KeyedSubtree(key: const ValueKey('encode'), child: _buildEncodeCard())
-                            : KeyedSubtree(key: const ValueKey('decode'), child: _buildDecodeCard()),
+    return ListenableBuilder(
+      listenable: _store,
+      builder: (context, _) {
+        Sfx.instance.enabled = _store.sound;
+        return Scaffold(
+          backgroundColor: Neon.bgDark,
+          body: Stack(
+            children: [
+              Positioned.fill(child: CyberBackground(animate: _store.background)),
+              SafeArea(
+                child: SingleChildScrollView(
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 60),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 900),
+                      child: Column(
+                        children: [
+                          _buildHeader(),
+                          const SizedBox(height: 34),
+                          _buildTabs(),
+                          const SizedBox(height: 24),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 300),
+                            transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: child),
+                            child: KeyedSubtree(
+                              key: ValueKey(_tab),
+                              child: switch (_tab) {
+                                _Tab.encode => _buildEncodeCard(),
+                                _Tab.decode => _buildDecodeCard(),
+                                _Tab.test => _buildTestCard(),
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
+              _buildToast(),
+            ],
           ),
-          _buildToast(),
-        ],
+        );
+      },
+    );
+  }
+
+  Widget _headerIcon(IconData icon, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsetsDirectional.only(start: 8),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: Neon.cyan.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Neon.borderDim),
+        ),
+        child: Icon(icon, size: 18, color: Neon.cyan),
       ),
     );
   }
@@ -481,10 +709,11 @@ class _HomePageState extends State<HomePage> {
             width: double.infinity,
             child: Column(
               children: [
+                const SizedBox(height: 34),
                 Text(
-                  '◈ ZERO-WIDTH UNICODE STEGANOGRAPHY ◈',
+                  tr('logo'),
                   textAlign: TextAlign.center,
-                  style: Neon.mono(size: 10, color: Neon.textDim, letterSpacing: 4),
+                  style: Neon.mono(size: 10, color: Neon.textDim, letterSpacing: 3),
                 ),
                 const SizedBox(height: 14),
                 const GradientText(
@@ -500,9 +729,9 @@ class _HomePageState extends State<HomePage> {
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'CONCEAL MESSAGES WITHIN THE INVISIBLE',
+                  tr('tagline'),
                   textAlign: TextAlign.center,
-                  style: Neon.mono(size: 11, color: Neon.textDim, letterSpacing: 2.5),
+                  style: Neon.mono(size: 11, color: Neon.textDim, letterSpacing: 2),
                 ),
                 const SizedBox(height: 22),
                 Row(
@@ -541,7 +770,7 @@ class _HomePageState extends State<HomePage> {
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          'UTF-8 · AES-256 · LZSTRING · SCATTER',
+                          tr('badge'),
                           style: Neon.display(size: 9, color: Neon.pink, letterSpacing: 1.5),
                         ),
                       ),
@@ -552,23 +781,14 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
-        Positioned(
+        PositionedDirectional(
           top: 0,
-          right: 0,
-          child: GestureDetector(
-            onTap: _toggleSound,
-            child: Opacity(
-              opacity: _sound ? 1 : 0.4,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Neon.cyan.withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Neon.borderDim),
-                ),
-                child: Icon(_sound ? Icons.volume_up_rounded : Icons.volume_off_rounded, size: 18, color: Neon.cyan),
-              ),
-            ),
+          end: 0,
+          child: Row(
+            children: [
+              _headerIcon(Icons.history_rounded, _openHistory),
+              _headerIcon(Icons.settings_rounded, _openSettings),
+            ],
           ),
         ),
       ],
@@ -588,12 +808,12 @@ class _HomePageState extends State<HomePage> {
               child: AnimatedDefaultTextStyle(
                 duration: const Duration(milliseconds: 300),
                 style: Neon.display(
-                  size: 13,
+                  size: 12,
                   color: active ? Neon.cyan : Neon.textDim,
-                  letterSpacing: 3,
+                  letterSpacing: 2,
                   shadows: active ? Neon.textGlow(Neon.cyan) : null,
                 ),
-                child: Text(label),
+                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
             ),
           ),
@@ -601,6 +821,7 @@ class _HomePageState extends State<HomePage> {
       );
     }
 
+    final index = _tab.index;
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
@@ -613,9 +834,9 @@ class _HomePageState extends State<HomePage> {
             child: AnimatedAlign(
               duration: const Duration(milliseconds: 400),
               curve: Curves.easeInOutCubic,
-              alignment: _tab == _Tab.encode ? Alignment.centerLeft : Alignment.centerRight,
+              alignment: AlignmentDirectional(index - 1.0, 0),
               child: FractionallySizedBox(
-                widthFactor: 0.5,
+                widthFactor: 1 / 3,
                 heightFactor: 1,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -628,7 +849,11 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ),
-          Row(children: [button(_Tab.encode, '⬡ ENCODE'), button(_Tab.decode, '⬡ DECODE')]),
+          Row(children: [
+            button(_Tab.encode, '⬡ ${tr('tab_encode')}'),
+            button(_Tab.decode, '⬡ ${tr('tab_decode')}'),
+            button(_Tab.test, '⬡ ${tr('tab_test')}'),
+          ]),
         ],
       ),
     );
@@ -641,18 +866,27 @@ class _HomePageState extends State<HomePage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SectionLabel('Visible Text'),
+          SectionLabel(
+            tr('visible_text'),
+            trailing: GestureDetector(
+              onTap: _suggestCover,
+              child: Text('✨ ${tr('suggest')}', style: Neon.mono(size: 12, color: Neon.green)),
+            ),
+          ),
           NeonTextField(
             controller: _visibleCtl,
-            hint: 'Enter the text that everyone will see...',
+            hint: tr('hint_visible'),
             onChanged: (_) => Sfx.instance.tick(),
           ),
           const SizedBox(height: 22),
-          const SectionLabel('Secret Message'),
+          SectionLabel(tr('secret_message')),
           NeonTextField(
             controller: _hiddenCtl,
-            hint: 'Enter your secret hidden message... (supports emoji 🌟, Arabic العربية, Chinese 中文)',
-            onChanged: (_) => Sfx.instance.tick(),
+            hint: tr('hint_secret'),
+            private: true,
+            onChanged: (_) {
+              Sfx.instance.tick();
+            },
           ),
           const SizedBox(height: 22),
           _buildOptions(),
@@ -661,16 +895,16 @@ class _HomePageState extends State<HomePage> {
             spacing: 12,
             runSpacing: 12,
             children: [
-              NeonButton(label: '⬡ Encode Message', busy: _encoding, onPressed: _encode),
-              NeonButton(label: '✕ Clear', style: NeonButtonStyle.pink, onPressed: _clearEncode),
+              NeonButton(label: '⬡ ${tr('btn_encode')}', busy: _encoding, onPressed: _encode),
+              NeonButton(label: '✕ ${tr('btn_clear')}', style: NeonButtonStyle.pink, onPressed: _clearEncode),
             ],
           ),
           const SizedBox(height: 28),
-          const SectionLabel('Encoded Output'),
+          SectionLabel(tr('encoded_output')),
           OutputBox(
             glow: _lastEncoded.isEmpty ? null : Neon.cyan,
             child: _lastEncoded.isEmpty
-                ? const Placeholder0('Your steganographic text will appear here...')
+                ? Placeholder0(tr('ph_output'))
                 : _RevealText(
                     key: ValueKey(_lastEncoded.hashCode),
                     text: _lastEncoded,
@@ -684,9 +918,9 @@ class _HomePageState extends State<HomePage> {
               spacing: 24,
               runSpacing: 8,
               children: [
-                StatItem(label: 'Visible:', value: '$_statVisible'),
-                StatItem(label: 'Hidden chars:', value: '$_statHidden', color: Neon.pink),
-                StatItem(label: 'Output bytes:', value: '$_statBytes', color: Neon.purple),
+                StatItem(label: tr('stat_visible'), value: '$_statVisible'),
+                StatItem(label: tr('stat_hidden'), value: '$_statHidden', color: Neon.pink),
+                StatItem(label: tr('stat_bytes'), value: '$_statBytes', color: Neon.purple),
               ],
             ),
             const SizedBox(height: 16),
@@ -694,11 +928,12 @@ class _HomePageState extends State<HomePage> {
               spacing: 10,
               runSpacing: 10,
               children: [
-                NeonButton(label: '⬡ Copy', small: true, style: NeonButtonStyle.green, onPressed: _copyEncoded),
-                NeonButton(label: '⤴ Share', small: true, onPressed: _shareEncoded),
-                NeonButton(label: '⬇ Save .txt', small: true, onPressed: _saveEncoded),
+                NeonButton(label: '⬡ ${tr('btn_copy')}', small: true, style: NeonButtonStyle.green, onPressed: _copyEncoded),
+                NeonButton(label: '⤴ ${tr('btn_share')}', small: true, onPressed: _shareEncoded),
+                NeonButton(label: '⬇ ${tr('btn_save')}', small: true, onPressed: _saveEncoded),
+                NeonButton(label: '▦ ${tr('btn_qr')}', small: true, onPressed: _showQr),
                 NeonButton(
-                  label: _showCharMap ? '⬡ Hide Map' : '⬡ Char Map',
+                  label: _showCharMap ? '⬡ ${tr('btn_hide_map')}' : '⬡ ${tr('btn_charmap')}',
                   small: true,
                   onPressed: () => setState(() => _showCharMap = !_showCharMap),
                 ),
@@ -727,17 +962,53 @@ class _HomePageState extends State<HomePage> {
             spacing: 28,
             runSpacing: 16,
             children: [
-              NeonToggle(label: 'Scatter Mode', caption: 'Scatter', value: _scatter, onChanged: (v) => setState(() => _scatter = v)),
-              NeonToggle(label: 'LZString', caption: 'Compress', value: _compress, onChanged: (v) => setState(() => _compress = v)),
+              NeonToggle(label: tr('opt_scatter_name'), caption: tr('opt_scatter'), value: _scatter, onChanged: (v) => setState(() => _scatter = v)),
+              NeonToggle(label: 'LZString', caption: tr('opt_compress'), value: _compress, onChanged: (v) => setState(() => _compress = v)),
             ],
           ),
           const SizedBox(height: 18),
-          Text('AES-256 PASSWORD (OPTIONAL)', style: Neon.display(size: 8, weight: FontWeight.w400, color: Neon.textDim)),
+          Text(tr('opt_method').toUpperCase(), style: Neon.display(size: 8, weight: FontWeight.w400, color: Neon.textDim)),
+          const SizedBox(height: 8),
+          ChoiceRow<HideMethod>(
+            value: _method,
+            options: [(HideMethod.zeroWidth, tr('method_zw')), (HideMethod.variation, tr('method_vs'))],
+            onChanged: (v) => setState(() => _method = v),
+          ),
+          const SizedBox(height: 18),
+          Text(tr('presets').toUpperCase(), style: Neon.display(size: 8, weight: FontWeight.w400, color: Neon.textDim)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final p in _store.presets)
+                GestureDetector(
+                  onTap: () => _applyPreset(p),
+                  onLongPress: () {
+                    HapticFeedback.mediumImpact();
+                    _store.removePreset(p.name);
+                  },
+                  child: Chip0(color: Neon.purple, child: Text(p.name, style: Neon.mono(size: 12, color: Neon.purple))),
+                ),
+              GestureDetector(
+                onTap: _savePreset,
+                child: Chip0(color: Neon.green, child: Text('＋ ${tr('save_preset')}', style: Neon.mono(size: 12, color: Neon.green))),
+              ),
+            ],
+          ),
+          if (_store.presets.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(tr('hold_delete'), style: Neon.mono(size: 10, color: Neon.textDim)),
+          ],
+          const SizedBox(height: 18),
+          Text(tr('pw_optional').toUpperCase(), style: Neon.display(size: 8, weight: FontWeight.w400, color: Neon.textDim)),
           const SizedBox(height: 6),
-          NeonTextField(
+          PasswordField(
             controller: _encPassCtl,
-            hint: 'Leave empty for no encryption...',
-            obscure: true,
+            hint: tr('hint_pw_empty'),
+            showMeter: true,
+            onGenerate: _generatePassword,
             onChanged: (_) => Sfx.instance.tick(),
           ),
         ],
@@ -748,6 +1019,18 @@ class _HomePageState extends State<HomePage> {
   Widget _buildCharMap() {
     final visibleChars = _mapVisible.runes.take(14).toList();
     String hex(int cp) => cp.toRadixString(16).toUpperCase().padLeft(4, '0');
+    final hiddenChips = _method == HideMethod.zeroWidth
+        ? const [
+            ('★', 'MARKER', 'FEFF'),
+            ('0', '0 BIT', '200B'),
+            ('1', '1 BIT', '200C'),
+            ('|', 'DELIM', '200D'),
+          ]
+        : const [
+            ('S', 'MAGIC "ST"', 'FE00+'),
+            ('0-15', 'BYTE 0-15', 'FE00-FE0F'),
+            ('16-255', 'BYTE 16-255', 'E0100-E01EF'),
+          ];
 
     return Container(
       width: double.infinity,
@@ -776,12 +1059,7 @@ class _HomePageState extends State<HomePage> {
             ),
           if (visibleChars.isNotEmpty)
             Container(width: double.infinity, height: 1, margin: const EdgeInsets.symmetric(vertical: 4), color: Neon.borderDim),
-          for (final (sym, name, code) in const [
-            ('★', 'MARKER', 'FEFF'),
-            ('0', '0 BIT', '200B'),
-            ('1', '1 BIT', '200C'),
-            ('|', 'DELIM', '200D'),
-          ])
+          for (final (sym, name, code) in hiddenChips)
             Chip0(
               color: Neon.pink,
               child: Text('$sym  $name U+$code', style: Neon.mono(size: 10, color: Neon.pink)),
@@ -800,21 +1078,20 @@ class _HomePageState extends State<HomePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionLabel(
-            'Paste Encoded Text',
-            trailing: Text('AUTO-DECODES ON PASTE', style: Neon.mono(size: 8, color: Neon.green)),
+            tr('paste_label'),
+            trailing: Text(tr('auto_decodes'), style: Neon.mono(size: 8, color: Neon.green)),
           ),
           NeonTextField(
             controller: _encodedCtl,
-            hint: 'Paste text here — decoding starts automatically...',
+            hint: tr('hint_paste'),
             minLines: 5,
             onChanged: _onEncodedChanged,
           ),
           const SizedBox(height: 22),
-          const SectionLabel('Password (if AES encrypted)'),
-          NeonTextField(
+          SectionLabel(tr('pw_if')),
+          PasswordField(
             controller: _decPassCtl,
-            hint: 'Enter password if message is encrypted...',
-            obscure: true,
+            hint: tr('hint_dec_pw'),
             onChanged: (_) => Sfx.instance.tick(),
           ),
           const SizedBox(height: 18),
@@ -822,26 +1099,31 @@ class _HomePageState extends State<HomePage> {
             spacing: 10,
             runSpacing: 10,
             children: [
-              NeonButton(label: '⬡ Decode Message', busy: _decoding, onPressed: _decode),
-              NeonButton(label: '⎘ Paste', small: true, style: NeonButtonStyle.green, onPressed: _pasteFromClipboard),
-              NeonButton(label: '⬆ Import .txt', small: true, onPressed: _importFile),
-              NeonButton(label: _xray ? '⬡ Close X-Ray' : '⬡ X-Ray', small: true, style: NeonButtonStyle.yellow, onPressed: _toggleXray),
-              NeonButton(label: '✕ Clear', small: true, style: NeonButtonStyle.pink, onPressed: _clearDecode),
+              NeonButton(label: '⬡ ${tr('btn_decode')}', busy: _decoding, onPressed: _decode),
+              NeonButton(label: '⎘ ${tr('btn_paste')}', small: true, style: NeonButtonStyle.green, onPressed: _pasteFromClipboard),
+              NeonButton(label: '⬆ ${tr('btn_import')}', small: true, onPressed: _importFile),
+              NeonButton(
+                label: _xray ? '⬡ ${tr('btn_close_xray')}' : '⬡ ${tr('btn_xray')}',
+                small: true,
+                style: NeonButtonStyle.yellow,
+                onPressed: _toggleXray,
+              ),
+              NeonButton(label: '✕ ${tr('btn_clear')}', small: true, style: NeonButtonStyle.pink, onPressed: _clearDecode),
             ],
           ),
           if (_xray) _buildXray(xrayText),
           const SizedBox(height: 24),
-          const SectionLabel('Visible Text'),
+          SectionLabel(tr('visible_text')),
           OutputBox(
             glow: Neon.cyan,
             child: (_decodeVisible == null)
-                ? const Placeholder0('Visible text extracted here...')
+                ? Placeholder0(tr('ph_visible'))
                 : _decodeVisible!.isEmpty
-                    ? const Placeholder0('No visible text found')
+                    ? Placeholder0(tr('no_visible'))
                     : SelectableText(_decodeVisible!, style: Neon.mono(size: 14, height: 1.7)),
           ),
           const SizedBox(height: 18),
-          const SectionLabel('Extracted Secret Message'),
+          SectionLabel(tr('extracted')),
           OutputBox(
             glow: Neon.green,
             child: _hiddenView.placeholder
@@ -864,8 +1146,8 @@ class _HomePageState extends State<HomePage> {
           if (_hiddenView.revealed) ...[
             const SizedBox(height: 12),
             Align(
-              alignment: Alignment.centerLeft,
-              child: NeonButton(label: '⬡ Copy secret', small: true, style: NeonButtonStyle.green, onPressed: _copyRevealed),
+              alignment: AlignmentDirectional.centerStart,
+              child: NeonButton(label: '⬡ ${tr('copy_secret')}', small: true, style: NeonButtonStyle.green, onPressed: _copyRevealed),
             ),
           ],
           if (_decodeStatsVisible) ...[
@@ -874,8 +1156,8 @@ class _HomePageState extends State<HomePage> {
               spacing: 24,
               runSpacing: 8,
               children: [
-                StatItem(label: 'Invisible chars:', value: '$_statInvisible'),
-                StatItem(label: 'Status:', value: _statStatus, color: _statStatusColor),
+                StatItem(label: tr('stat_invisible'), value: '$_statInvisible'),
+                StatItem(label: tr('stat_status'), value: _statStatus, color: _statStatusColor),
               ],
             ),
           ],
@@ -890,10 +1172,11 @@ class _HomePageState extends State<HomePage> {
     String? runKind;
 
     void flush() {
-      if (runKind == null) return;
+      final kind = runKind;
+      if (kind == null) return;
       final s = run.toString();
       run.clear();
-      switch (runKind) {
+      switch (kind) {
         case 'zws':
           spans.add(TextSpan(
             text: s,
@@ -908,6 +1191,11 @@ class _HomePageState extends State<HomePage> {
           ));
         case 'zwd':
           spans.add(TextSpan(text: s, style: Neon.mono(size: 9, color: Neon.cyan.withValues(alpha: 0.3))));
+        case 'vs':
+          spans.add(TextSpan(
+            text: s,
+            style: Neon.mono(size: 10, color: Neon.purple, shadows: [const Shadow(color: Neon.purple, blurRadius: 4)]),
+          ));
         default:
           spans.add(TextSpan(text: s, style: Neon.mono(size: 13, color: Neon.cyan, height: 2)));
       }
@@ -931,7 +1219,11 @@ class _HomePageState extends State<HomePage> {
         case 0x200D:
           add('zwd', '|');
         default:
-          add('vis', String.fromCharCode(rune));
+          if (variationByte(rune) != null) {
+            add('vs', '◆');
+          } else {
+            add('vis', String.fromCharCode(rune));
+          }
       }
     }
     flush();
@@ -949,6 +1241,53 @@ class _HomePageState extends State<HomePage> {
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Text.rich(TextSpan(children: spans)),
+      ),
+    );
+  }
+
+  // ----- Test card -----------------------------------------------------------
+
+  Widget _buildTestCard() {
+    return NeonCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionLabel(tr('test_title')),
+          Text(tr('test_intro'), style: Neon.mono(size: 13)),
+          const SizedBox(height: 14),
+          for (final k in const ['test_step1', 'test_step2', 'test_step3'])
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(tr(k), style: Neon.mono(size: 13, color: Neon.textDim)),
+            ),
+          const SizedBox(height: 14),
+          Text(tr('opt_method').toUpperCase(), style: Neon.display(size: 8, weight: FontWeight.w400, color: Neon.textDim)),
+          const SizedBox(height: 8),
+          ChoiceRow<HideMethod>(
+            value: _testMethod,
+            options: [(HideMethod.zeroWidth, tr('method_zw')), (HideMethod.variation, tr('method_vs'))],
+            onChanged: (v) => setState(() {
+              _testMethod = v;
+              _testResult = null;
+            }),
+          ),
+          const SizedBox(height: 18),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              NeonButton(label: '① ${tr('test_create')}', onPressed: _createTest),
+              NeonButton(label: '③ ${tr('test_check')}', style: NeonButtonStyle.green, onPressed: _checkTest),
+            ],
+          ),
+          if (_testResult != null) ...[
+            const SizedBox(height: 18),
+            OutputBox(
+              glow: _testColor,
+              child: Text(_testResult!, style: Neon.mono(size: 14, color: _testColor)),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -979,7 +1318,7 @@ class _HomePageState extends State<HomePage> {
                 child: Text(
                   _toastMsg,
                   textAlign: TextAlign.center,
-                  style: Neon.display(size: 11, color: color, letterSpacing: 1.5, weight: FontWeight.w600),
+                  style: Neon.display(size: 11, color: color, letterSpacing: 1, weight: FontWeight.w600),
                 ),
               ),
             ),

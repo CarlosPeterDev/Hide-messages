@@ -9,7 +9,10 @@ import 'theme.dart';
 /// The expensive line layers are painted once and cached; only the cheap orb
 /// layer and an opacity value animate, which keeps the battery happy.
 class CyberBackground extends StatefulWidget {
-  const CyberBackground({super.key});
+  const CyberBackground({super.key, this.animate = true});
+
+  /// When false the background is drawn once and never animates.
+  final bool animate;
 
   @override
   State<CyberBackground> createState() => _CyberBackgroundState();
@@ -17,8 +20,23 @@ class CyberBackground extends StatefulWidget {
 
 class _CyberBackgroundState extends State<CyberBackground> with SingleTickerProviderStateMixin {
   late final AnimationController _controller =
-      AnimationController(vsync: this, duration: const Duration(seconds: 10))
-        ..repeat(reverse: true);
+      AnimationController(vsync: this, duration: const Duration(seconds: 10), value: 0.5);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) _controller.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(CyberBackground old) {
+    super.didUpdateWidget(old);
+    if (widget.animate && !_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    } else if (!widget.animate && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
 
   late final Animation<double> _gridPulse =
       Tween<double>(begin: 0.45, end: 1).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));

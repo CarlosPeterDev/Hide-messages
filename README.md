@@ -31,26 +31,35 @@ It started as a single-file web page and is now a **native Flutter Android app**
 | | |
 |---|---|
 | 👻 **Zero-width encoding** | The secret is written with `U+200B`, `U+200C`, `U+200D`, `U+FEFF`, none of which are visible. |
+| 🧬 **Compact method** | Optional encoding with Unicode variation selectors: one invisible character per byte, about 6x shorter, and it survives some apps that clean zero-width text. |
 | 🔐 **AES-256-GCM encryption** | Optional password. Key derived with PBKDF2-HMAC-SHA256 (100 000 iterations). |
 | 📦 **LZString compression** | Shrinks long secrets so fewer invisible characters are needed. |
 | 🌫️ **Scatter mode** | Spreads the invisible characters across the whole text instead of one spot. |
 | 🌍 **Full Unicode** | Emoji 🌟, Arabic العربية, Chinese 中文 all work, in the cover text and the secret. |
+| ⤵️ **Share to ShadowText** | Share text from any app straight into the decoder, or select text anywhere and tap **Decode with ShadowText**. |
+| 🧪 **Messenger survival test** | Checks whether a chat app keeps or strips the invisible characters before you rely on it. |
+| 🩹 **Damage detection** | If an app removed or changed part of the payload, you are told that, instead of a confusing "wrong password". |
 | 🔎 **X-Ray view** | Reveals every hidden bit of a pasted text. |
 | 🗺️ **Char map** | Shows the code points that make up the payload. |
 | 📊 **Suspicion gauge** | Warns when the secret is too big compared with the cover text (SAFE, SUSPICIOUS, CRITICAL). |
-| 📋 **Copy, Share, Save** | Copy, share straight to any app, or save as a `.txt` file. |
+| ✨ **Auto cover text** | Leave the cover empty and a harmless everyday sentence is used (or tap **Suggest**). |
+| 🔑 **Password tools** | Show/hide, strength meter, one-tap generator. Keyboard suggestions and learning are switched off on secret fields. |
+| 🕘 **History** | Optional, stored only on the phone, encrypted with a key held in the Android Keystore. Passwords are never saved, and the secret is not stored for password-protected messages. Can be turned off. |
+| 💾 **Presets** | Save your favourite option combinations (never the password). |
+| 📋 **Copy, Share, Save, QR** | Copy, share to any app, save as `.txt`, or show a QR code (short messages). |
 | ⎘ **Paste and Import** | Paste from the clipboard (auto-decodes) or import a `.txt`. |
-| 🔊 **Neon UI and sounds** | The original cyber look, synth sound effects (mutable) and haptics. |
-| 🔁 **Web compatible** | Reads and writes the exact same format as the original web version. |
+| 🌐 **English and Arabic** | Full Arabic interface with right-to-left layout. |
+| 🎨 **Dark neon and light themes** | Plus switches for sounds, the matrix animation and the animated background. |
+| 🔁 **Web compatible** | The default method reads and writes the exact same format as the original web version. |
 
 ## 📱 Install
 
 1. Open the [latest release](https://github.com/CarlosPeterDev/Hide-messages/releases/latest) on your phone.
-2. Download **`ShadowText-vX.Y.Z.apk`**.
+2. Download **`ShadowText-vX.Y.Z-arm64-v8a.apk`**. It is the right one for almost every phone. (`armeabi-v7a` is for very old 32-bit phones, `x86_64` for emulators.)
 3. Open it. If Android asks, allow *Install unknown apps* for your browser or file manager.
 4. Done. Updates from later releases install over the old version (same signing key).
 
-Requires **Android 7.0 (API 24)** or newer. The APK is universal (ARM and x86).
+Requires **Android 7.0 (API 24)** or newer.
 
 Optionally verify the download against `SHA256SUMS.txt` from the release.
 
@@ -62,8 +71,12 @@ Optionally verify the download against `SHA256SUMS.txt` from the release.
 3. Optional: turn on **Scatter** or **Compress**, and set an **AES-256 password**.
 4. Tap **Encode Message**, then **Copy**, **Share** or **Save .txt**.
 
+### Compact method and the survival test
+Some chat apps delete zero-width characters. Open the **Test** tab, pick a method, create a test message, send it to yourself in that app, copy it back and tap *Check clipboard*. It tells you whether the app kept everything, damaged it, or stripped it. If one method fails, try the other, or send the `.txt` file.
+
 ### Decode
 1. Open the **Decode** tab and **paste** the text (pasting decodes automatically), or use **Paste** / **Import .txt**.
+   You can also share text from another app to ShadowText, or select text and choose **Decode with ShadowText**.
 2. If it was encrypted, type the password and tap **Decode Message**.
 3. The secret is revealed, with the visible text shown separately.
 
@@ -95,12 +108,14 @@ flowchart LR
 | Zero Width Non-Joiner | `U+200C` | bit `1` |
 | Zero Width Joiner | `U+200D` | byte separator |
 
-Every payload byte costs 9 invisible characters (about 27 bytes of UTF-8), so long secrets grow fast. Use **Compress** and watch the **gauge**.
+**Compact method.** Every byte becomes one variation selector: bytes 0-15 use `U+FE00`-`U+FE0F`, bytes 16-255 use `U+E0100`-`U+E01EF`. The payload starts with the magic bytes `ST` so ordinary emoji selectors are never mistaken for a message.
+
+With the default zero-width method every payload byte costs 9 invisible characters (about 27 bytes of UTF-8), so long secrets grow fast. Use **Compress** and watch the **gauge**.
 
 ## ⚠️ Honest limitations
 
 - This is **obscurity, not magic**. Anyone who knows to look for zero-width characters (or uses an X-Ray tool) can see that *something* is there. Use a **password** if the content matters.
-- Some apps and websites **strip or normalise** zero-width characters (certain social networks, some chat apps, some text editors). If they do, the secret is destroyed. Test with a short message first, or send the `.txt` file instead.
+- Some apps and websites **strip or normalise** invisible characters (certain social networks, some chat apps, some text editors). If they do, the secret is destroyed. Use the **Test** tab first, or send the `.txt` file instead.
 - Without a password the payload is **not encrypted**, only hidden.
 - A **lost password cannot be recovered**.
 - Do not rely on this for life-or-death secrecy.
@@ -110,9 +125,9 @@ Every payload byte costs 9 invisible characters (about 27 bytes of UTF-8), so lo
 Everything is built by GitHub Actions on every push to `main` (see [`.github/workflows/build.yml`](.github/workflows/build.yml)):
 
 1. generate the Android scaffold, install dependencies, analyze
-2. **run the compatibility tests** (golden vectors produced by the original JavaScript)
-3. generate launcher icons and wire up signing
-4. build a **signed APK** and a **signed AAB**
+2. **run the compatibility tests** (golden vectors produced by the original JavaScript, plus round trips and damage detection)
+3. generate launcher icons, wire up signing and the share-intent bridge
+4. build **signed APKs** (one per CPU type) and a **signed AAB**
 5. verify both signatures (`apksigner`, `jarsigner`)
 6. publish a GitHub Release with the files, checksums and notes
 
@@ -128,7 +143,7 @@ flutter pub get
 dart run flutter_launcher_icons
 python3 tool/configure_android.py      # wires up release signing
 flutter test
-flutter build apk --release            # build/app/outputs/flutter-apk/app-release.apk
+flutter build apk --release --split-per-abi   # build/app/outputs/flutter-apk/
 flutter build appbundle --release      # build/app/outputs/bundle/release/app-release.aab
 ```
 
@@ -144,13 +159,17 @@ To sign with your own private key, set `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWO
 lib/
   main.dart               app entry
   audio.dart              sound effects
+  store.dart              settings, presets, encrypted history
+  l10n.dart               English / Arabic strings
+  incoming.dart           text shared from other apps
+  cover_text.dart         suggested cover sentences
   stego/
     shadow_text.dart      encode / decode engine
     lzstring.dart         Dart port of lz-string (UTF-16)
     aes.dart              AES-256-GCM + PBKDF2
-  ui/                     neon theme, widgets, home page
+  ui/                     neon theme, widgets, pages, home page
 test/                     compatibility tests + golden vectors
-tool/                     vector generator, Android signing patcher
+tool/                     vector generator, Android patcher (signing, share intents)
 signing/                  public demo keystore
 index.html                the original single-file web version
 ```
@@ -161,6 +180,7 @@ The original web version is kept as [`index.html`](index.html) and still works. 
 
 - [lz-string](https://github.com/pieroxy/lz-string) by Pieroxy (MIT), the algorithm ported to Dart
 - [PointyCastle](https://pub.dev/packages/pointycastle) for AES-GCM and PBKDF2
+- [qr_flutter](https://pub.dev/packages/qr_flutter), [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage), [share_plus](https://pub.dev/packages/share_plus), [file_picker](https://pub.dev/packages/file_picker), [audioplayers](https://pub.dev/packages/audioplayers)
 - Fonts [Orbitron](https://fonts.google.com/specimen/Orbitron) and [Share Tech Mono](https://fonts.google.com/specimen/Share+Tech+Mono) under the SIL Open Font License (see `assets/fonts`)
 
 ## 📄 License

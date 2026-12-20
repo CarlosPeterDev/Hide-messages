@@ -117,4 +117,69 @@ void main() {
       expect(result.count, 0);
     });
   });
+
+  group('Compact (variation selector) method', () {
+    for (final compress in [false, true]) {
+      for (final scatter in [false, true]) {
+        for (final password in ['', 'secret🔑']) {
+          test('compress=$compress scatter=$scatter aes=${password.isNotEmpty}', () async {
+            const visible = 'Meet me at the usual place, 9pm.';
+            const hidden = 'مرحبا 🌟 the eagle has landed 秘密';
+            final encoded = await encodeMessage(
+              visible: visible,
+              hidden: hidden,
+              password: password,
+              compress: compress,
+              scatter: scatter,
+              method: HideMethod.variation,
+            );
+            // Far shorter than the zero-width encoding of the same secret.
+            final zw = await encodeMessage(visible: visible, hidden: hidden, password: password, compress: compress, scatter: scatter);
+            expect(encoded.runes.length, lessThan(zw.runes.length));
+            final result = await decodeMessage(encoded, password: password);
+            expect(result.error, isNull);
+            expect(result.hidden, hidden);
+            expect(result.visible, visible);
+          });
+        }
+      }
+    }
+
+    test('ordinary emoji selectors are not mistaken for a message', () async {
+      final result = await decodeMessage('I \u2764\uFE0F you \u263A\uFE0F');
+      expect(result.hidden, isNull);
+      expect(result.error, isNull);
+      expect(result.count, 0);
+    });
+  });
+
+  group('Damage detection', () {
+    test('some zero-width characters removed -> damaged, not "wrong password"', () async {
+      final encoded = await encodeMessage(visible: 'Hello there', hidden: 'secret', password: 'pw');
+      final runes = encoded.runes.toList();
+      // Drop a handful of invisible characters from the middle.
+      var removed = 0;
+      final damaged = String.fromCharCodes(runes.where((r) {
+        if (isZeroWidthRune(r) && removed < 5 && r == 0x200B) {
+          removed++;
+          return false;
+        }
+        return true;
+      }));
+      final result = await decodeMessage(damaged, password: 'pw');
+      expect(result.error, DecodeError.damaged);
+    });
+
+    test('start marker removed -> damaged', () async {
+      final encoded = await encodeMessage(visible: 'Hello there', hidden: 'secret');
+      final result = await decodeMessage(encoded.replaceAll('\uFEFF', ''));
+      expect(result.error, DecodeError.damaged);
+    });
+
+    test('emoji joiners alone are not reported as damage', () async {
+      final result = await decodeMessage('family: \u{1F468}\u200D\u{1F469}\u200D\u{1F467}');
+      expect(result.error, isNull);
+      expect(result.hidden, isNull);
+    });
+  });
 }

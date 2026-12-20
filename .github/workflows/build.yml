@@ -66,7 +66,7 @@ jobs:
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
       - name: Build signed APK
-        run: flutter build apk --release --build-name=${{ steps.ver.outputs.version }} --build-number=${{ github.run_number }}
+        run: flutter build apk --release --split-per-abi --build-name=${{ steps.ver.outputs.version }} --build-number=${{ github.run_number }}
 
       - name: Build signed AAB
         run: flutter build appbundle --release --build-name=${{ steps.ver.outputs.version }} --build-number=${{ github.run_number }}
@@ -76,20 +76,25 @@ jobs:
         run: |
           V=${{ steps.ver.outputs.version }}
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/ShadowText-v$V.apk"
+          OUT=build/app/outputs/flutter-apk
+          cp "$OUT/app-arm64-v8a-release.apk"   "dist/ShadowText-v$V-arm64-v8a.apk"
+          cp "$OUT/app-armeabi-v7a-release.apk" "dist/ShadowText-v$V-armeabi-v7a.apk"
+          cp "$OUT/app-x86_64-release.apk"      "dist/ShadowText-v$V-x86_64.apk"
           cp build/app/outputs/bundle/release/app-release.aab "dist/ShadowText-v$V.aab"
 
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          echo "== apksigner verify"
-          "$APKSIGNER" verify --verbose --print-certs "dist/ShadowText-v$V.apk" | tee apk-verify.txt
-          grep -q "Verifies" apk-verify.txt
-          CERT=$(grep -m1 "certificate SHA-256 digest" apk-verify.txt | awk '{print $NF}')
+          for f in dist/*.apk; do
+            echo "== apksigner verify $f"
+            "$APKSIGNER" verify --verbose --print-certs "$f" | tee apk-verify.txt
+            grep -q "Verifies" apk-verify.txt
+            CERT=$(grep -m1 "certificate SHA-256 digest" apk-verify.txt | awk '{print $NF}')
+          done
           echo "== jarsigner verify (aab)"
           jarsigner -verify -certs "dist/ShadowText-v$V.aab" | tee aab-verify.txt
           grep -q "jar verified" aab-verify.txt
 
-          (cd dist && sha256sum "ShadowText-v$V.apk" "ShadowText-v$V.aab" > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          APK_SHA=$(sha256sum "dist/ShadowText-v$V.apk" | cut -d' ' -f1)
+          (cd dist && sha256sum *.apk *.aab > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          APK_SHA=$(sha256sum "dist/ShadowText-v$V-arm64-v8a.apk" | cut -d' ' -f1)
           AAB_SHA=$(sha256sum "dist/ShadowText-v$V.aab" | cut -d' ' -f1)
 
           sed -e "s/__VERSION__/$V/g" \
