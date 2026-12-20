@@ -1,0 +1,18 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+pubspec.lock
+.metadata
+*.iml
+.idea/
+.vscode/
+
+# Generated Android scaffold (created by `flutter create` in CI)
+android/
+local.properties
+key.properties

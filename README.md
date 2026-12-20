@@ -1,41 +1,168 @@
-# Hide Messages
+<div align="center">
 
-A browser-based text steganography tool for encoding and decoding hidden text inside ordinary-looking text using zero-width Unicode characters.
+<img src="docs/banner.svg" alt="ShadowText" width="100%"/>
 
-## Features
+### Hide a secret message inside any ordinary text. Invisibly.
 
-- Encode a hidden message into visible text using zero-width characters.
-- Decode supported encoded text and extract its visible and hidden parts.
-- Optional AES-256 encryption with a password.
-- Optional LZString compression.
-- Scatter hidden characters through the visible text.
-- Copy encoded output or download it as a plain-text TXT file.
-- Inspect invisible characters with the X-Ray view and character map.
-- View basic output statistics and a hidden-to-visible size indicator.
+[![Build & Release](https://github.com/CarlosPeterDev/Hide-messages/actions/workflows/build.yml/badge.svg)](https://github.com/CarlosPeterDev/Hide-messages/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/CarlosPeterDev/Hide-messages?color=00fff5&label=release)](https://github.com/CarlosPeterDev/Hide-messages/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/CarlosPeterDev/Hide-messages/total?color=ff00a8)](https://github.com/CarlosPeterDev/Hide-messages/releases)
+![Platform](https://img.shields.io/badge/platform-Android%207.0%2B-3DDC84?logo=android&logoColor=white)
+![Flutter](https://img.shields.io/badge/Flutter-3.35-02569B?logo=flutter&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-bf00ff)](LICENSE)
 
-## How to use
+**[⬇️ Download the APK](https://github.com/CarlosPeterDev/Hide-messages/releases/latest)** · [Releases](https://github.com/CarlosPeterDev/Hide-messages/releases) · [How it works](#-how-it-works) · [Build it yourself](#-build-it-yourself)
+
+</div>
+
+---
+
+## ✨ What is ShadowText?
+
+ShadowText is a **text steganography** app. You type a normal-looking sentence (the *cover text*) and a *secret*. The app returns a message that looks **identical** to the cover text, but carries the secret inside as invisible Unicode characters. Send it in any chat, post, or note. Whoever has ShadowText pastes it back and the secret appears.
+
+> **Cover text:** `Hey, are we still on for lunch tomorrow?`
+> **What you send:** `Hey, are we still on for lunch tomorrow?` *(same to the eye, plus a hidden payload)*
+
+It started as a single-file web page and is now a **native Flutter Android app**. It is **100% offline**: no accounts, no servers, no analytics, no network permission.
+
+## 🧩 Features
+
+| | |
+|---|---|
+| 👻 **Zero-width encoding** | The secret is written with `U+200B`, `U+200C`, `U+200D`, `U+FEFF`, none of which are visible. |
+| 🔐 **AES-256-GCM encryption** | Optional password. Key derived with PBKDF2-HMAC-SHA256 (100 000 iterations). |
+| 📦 **LZString compression** | Shrinks long secrets so fewer invisible characters are needed. |
+| 🌫️ **Scatter mode** | Spreads the invisible characters across the whole text instead of one spot. |
+| 🌍 **Full Unicode** | Emoji 🌟, Arabic العربية, Chinese 中文 all work, in the cover text and the secret. |
+| 🔎 **X-Ray view** | Reveals every hidden bit of a pasted text. |
+| 🗺️ **Char map** | Shows the code points that make up the payload. |
+| 📊 **Suspicion gauge** | Warns when the secret is too big compared with the cover text (SAFE, SUSPICIOUS, CRITICAL). |
+| 📋 **Copy, Share, Save** | Copy, share straight to any app, or save as a `.txt` file. |
+| ⎘ **Paste and Import** | Paste from the clipboard (auto-decodes) or import a `.txt`. |
+| 🔊 **Neon UI and sounds** | The original cyber look, synth sound effects (mutable) and haptics. |
+| 🔁 **Web compatible** | Reads and writes the exact same format as the original web version. |
+
+## 📱 Install
+
+1. Open the [latest release](https://github.com/CarlosPeterDev/Hide-messages/releases/latest) on your phone.
+2. Download **`ShadowText-vX.Y.Z.apk`**.
+3. Open it. If Android asks, allow *Install unknown apps* for your browser or file manager.
+4. Done. Updates from later releases install over the old version (same signing key).
+
+Requires **Android 7.0 (API 24)** or newer. The APK is universal (ARM and x86).
+
+Optionally verify the download against `SHA256SUMS.txt` from the release.
+
+## 🕹️ How to use
 
 ### Encode
-
-1. Enter visible text and the message to hide.
-2. Optionally enable compression and set an encryption password.
-3. Select **Encode Message**.
-4. Copy the result or download it as a TXT file.
+1. Type the **Visible Text** everybody will see.
+2. Type the **Secret Message**.
+3. Optional: turn on **Scatter** or **Compress**, and set an **AES-256 password**.
+4. Tap **Encode Message**, then **Copy**, **Share** or **Save .txt**.
 
 ### Decode
+1. Open the **Decode** tab and **paste** the text (pasting decodes automatically), or use **Paste** / **Import .txt**.
+2. If it was encrypted, type the password and tap **Decode Message**.
+3. The secret is revealed, with the visible text shown separately.
 
-1. Paste encoded text into the Decode tab.
-2. If the message was encrypted, enter its password.
-3. Select **Decode Message** (pasting also triggers an automatic decode attempt).
-4. Review the extracted visible and hidden text.
+## 🔬 How it works
 
-## Important notes
+```mermaid
+flowchart LR
+    A[Secret text] --> B{Compress?}
+    B -- yes --> C[LZString UTF-16]
+    B -- no --> D[UTF-8 bytes]
+    C --> D
+    D --> E{Password?}
+    E -- yes --> F[AES-256-GCM<br/>PBKDF2 100k]
+    E -- no --> G[flags + data]
+    F --> G
+    G --> H[Bytes to zero-width bits]
+    H --> I[Inject into cover text<br/>after 1st char or scattered]
+    I --> J[Looks like the cover text]
+```
 
-- This is text steganography, not a guarantee that a message will remain undetected or survive every messaging platform.
-- Some apps remove or normalize zero-width characters, which can corrupt an encoded message.
-- Encryption is optional. Without a password, the hidden payload is not encrypted.
-- Keep the password safe; encrypted content cannot be recovered without the correct password.
+**Payload layout.** `flags(1 byte) | data`. Flag `0x01` means compressed, `0x02` means encrypted. When encrypted, `data` is `salt(16) | iv(12) | ciphertext | tag(16)`.
 
-## Privacy
+**Bit encoding.** Each byte becomes 8 invisible characters, with a delimiter between bytes and a marker at the start:
 
-Encoding and decoding run in the browser. Do not treat the tool as a secure channel for highly sensitive information, and use a trusted device when handling private messages.
+| Character | Code point | Meaning |
+|---|---|---|
+| Zero Width No-Break Space | `U+FEFF` | start of payload |
+| Zero Width Space | `U+200B` | bit `0` |
+| Zero Width Non-Joiner | `U+200C` | bit `1` |
+| Zero Width Joiner | `U+200D` | byte separator |
+
+Every payload byte costs 9 invisible characters (about 27 bytes of UTF-8), so long secrets grow fast. Use **Compress** and watch the **gauge**.
+
+## ⚠️ Honest limitations
+
+- This is **obscurity, not magic**. Anyone who knows to look for zero-width characters (or uses an X-Ray tool) can see that *something* is there. Use a **password** if the content matters.
+- Some apps and websites **strip or normalise** zero-width characters (certain social networks, some chat apps, some text editors). If they do, the secret is destroyed. Test with a short message first, or send the `.txt` file instead.
+- Without a password the payload is **not encrypted**, only hidden.
+- A **lost password cannot be recovered**.
+- Do not rely on this for life-or-death secrecy.
+
+## 🛠️ Build it yourself
+
+Everything is built by GitHub Actions on every push to `main` (see [`.github/workflows/build.yml`](.github/workflows/build.yml)):
+
+1. generate the Android scaffold, install dependencies, analyze
+2. **run the compatibility tests** (golden vectors produced by the original JavaScript)
+3. generate launcher icons and wire up signing
+4. build a **signed APK** and a **signed AAB**
+5. verify both signatures (`apksigner`, `jarsigner`)
+6. publish a GitHub Release with the files, checksums and notes
+
+You can also trigger it manually from the **Actions** tab (*Run workflow*).
+
+To build locally you need Flutter 3.35+, JDK 17 and Python 3:
+
+```bash
+flutter create --platforms=android --org com.carlospeter --project-name shadowtext .
+git checkout -- lib test pubspec.yaml analysis_options.yaml .gitignore README.md
+rm -f test/widget_test.dart
+flutter pub get
+dart run flutter_launcher_icons
+python3 tool/configure_android.py      # wires up release signing
+flutter test
+flutter build apk --release            # build/app/outputs/flutter-apk/app-release.apk
+flutter build appbundle --release      # build/app/outputs/bundle/release/app-release.aab
+```
+
+### 🔑 About the signing key
+
+Releases are signed with [`signing/shadowtext-release.p12`](signing), a **deliberately public** key (alias `shadowtext`, password `shadowtext`). It exists only so Android will install the app and accept updates. **Because anyone can use this key, it proves nothing about who built a file.** Download only from this repository's Releases.
+
+To sign with your own private key, set `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS` and `SIGNING_KEY_PASSWORD` (for example as GitHub Actions secrets) and the build uses them instead. For Google Play, use Play App Signing with your own upload key.
+
+## 🗂️ Project layout
+
+```
+lib/
+  main.dart               app entry
+  audio.dart              sound effects
+  stego/
+    shadow_text.dart      encode / decode engine
+    lzstring.dart         Dart port of lz-string (UTF-16)
+    aes.dart              AES-256-GCM + PBKDF2
+  ui/                     neon theme, widgets, home page
+test/                     compatibility tests + golden vectors
+tool/                     vector generator, Android signing patcher
+signing/                  public demo keystore
+index.html                the original single-file web version
+```
+
+The original web version is kept as [`index.html`](index.html) and still works. Messages are interchangeable between the web page and the app. The app differs in one small way: if the cover text starts with an emoji, the web version inserted the payload in the middle of that emoji's UTF-16 pair; the app inserts it after the whole emoji. Both decode correctly.
+
+## 🙏 Credits
+
+- [lz-string](https://github.com/pieroxy/lz-string) by Pieroxy (MIT), the algorithm ported to Dart
+- [PointyCastle](https://pub.dev/packages/pointycastle) for AES-GCM and PBKDF2
+- Fonts [Orbitron](https://fonts.google.com/specimen/Orbitron) and [Share Tech Mono](https://fonts.google.com/specimen/Share+Tech+Mono) under the SIL Open Font License (see `assets/fonts`)
+
+## 📄 License
+
+[MIT](LICENSE) © CarlosPeterDev

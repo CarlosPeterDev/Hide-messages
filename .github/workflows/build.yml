@@ -1,0 +1,119 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "LICENSE"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.35.x
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Generate Android scaffold
+        run: |
+          flutter create --platforms=android --org com.carlospeter --project-name shadowtext .
+          # `flutter create` may rewrite files that we version; restore ours.
+          git checkout -- lib test pubspec.yaml analysis_options.yaml .gitignore README.md 2>/dev/null || true
+          rm -f test/widget_test.dart
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Compatibility tests (golden vectors from the web version)
+        run: flutter test --reporter expanded
+
+      - name: Generate launcher icons
+        run: dart run flutter_launcher_icons
+
+      - name: Configure signing
+        run: python3 tool/configure_android.py
+
+      - name: Read version
+        id: ver
+        run: |
+          V=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed APK
+        run: flutter build apk --release --build-name=${{ steps.ver.outputs.version }} --build-number=${{ github.run_number }}
+
+      - name: Build signed AAB
+        run: flutter build appbundle --release --build-name=${{ steps.ver.outputs.version }} --build-number=${{ github.run_number }}
+
+      - name: Collect and verify artifacts
+        id: pack
+        run: |
+          V=${{ steps.ver.outputs.version }}
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/ShadowText-v$V.apk"
+          cp build/app/outputs/bundle/release/app-release.aab "dist/ShadowText-v$V.aab"
+
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "== apksigner verify"
+          "$APKSIGNER" verify --verbose --print-certs "dist/ShadowText-v$V.apk" | tee apk-verify.txt
+          grep -q "Verifies" apk-verify.txt
+          CERT=$(grep -m1 "certificate SHA-256 digest" apk-verify.txt | awk '{print $NF}')
+          echo "== jarsigner verify (aab)"
+          jarsigner -verify -certs "dist/ShadowText-v$V.aab" | tee aab-verify.txt
+          grep -q "jar verified" aab-verify.txt
+
+          (cd dist && sha256sum "ShadowText-v$V.apk" "ShadowText-v$V.aab" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          APK_SHA=$(sha256sum "dist/ShadowText-v$V.apk" | cut -d' ' -f1)
+          AAB_SHA=$(sha256sum "dist/ShadowText-v$V.aab" | cut -d' ' -f1)
+
+          sed -e "s/__VERSION__/$V/g" \
+              -e "s/__CERT_SHA256__/$CERT/g" \
+              -e "s/__APK_SHA256__/$APK_SHA/g" \
+              -e "s/__AAB_SHA256__/$AAB_SHA/g" \
+              -e "s/__SHA__/${GITHUB_SHA::7}/g" \
+              -e "s/__DATE__/$(date -u +%Y-%m-%d)/g" \
+              .github/release-template.md > release-notes.md
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShadowText-v${{ steps.ver.outputs.version }}
+          path: dist/*
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ steps.ver.outputs.version }}
+          gh release delete "v$V" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "v$V" dist/* \
+            --title "ShadowText v$V" \
+            --notes-file release-notes.md \
+            --target "$GITHUB_SHA" \
+            --latest
