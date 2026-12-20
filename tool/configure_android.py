@@ -64,7 +64,7 @@ def patch_gradle() -> None:
 
 INTENT_FILTERS = '''
             <!-- Share sheet: "ShadowText" receives text to decode -->
-            <intent-filter android:label="@string/app_name">
+            <intent-filter android:label="ShadowText">
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
